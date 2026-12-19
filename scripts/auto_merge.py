@@ -146,17 +146,18 @@ def select_video(tracks: dict[Literal["v","a","s"], dict[Path, list[str]]]) -> O
       return v_file
   return sorted(tracks["v"])[0] if tracks["v"] else None
 
-# so that the program is idempotent when executed twice and using same out_dir as search_dir
-def is_valid_name(file: Path, invalid_prefix: str) -> bool:
-  return invalid_prefix not in file.stem
+# so that the program is idempotent when executed twice
+OUT_FILE_COMPONENTS = re.compile(r"^(?P<prefix>.*) - (?P<tags>(\[\w+(-\w+)*\] *)*)$", re.IGNORECASE)
+def is_valid_name(file: Path) -> bool:
+  return re.match(OUT_FILE_COMPONENTS, file.stem) is not None
 
-FILE_COMPONENTS = re.compile(r"^((?P<prefix>[^.]*)\.)?((?P<title>[^.]*)\.)?(?P<lang>[a-z]{3})?$")
+IN_FILE_COMPONENTS = re.compile(r"^((?P<prefix>[^.]*)\.)?((?P<title>[^.]*)\.)?(?P<lang>[a-z]{3})?$", re.IGNORECASE)
 def extract_language(file: Path) -> Optional[str]:
-  if groups := re.match(FILE_COMPONENTS, file.stem):
+  if groups := re.match(IN_FILE_COMPONENTS, file.stem):
     return groups["lang"]
   return
 def extract_title(file: Path) -> Optional[str]:
-  if groups := re.match(FILE_COMPONENTS, file.stem):
+  if groups := re.match(IN_FILE_COMPONENTS, file.stem):
     return groups["title"]
   return
 
@@ -165,20 +166,14 @@ def compose_files(*,
   input_files: list[Path] = None,
   search_directory: Path = None,
   output_directory: Path = None,
-  out_prefix: str = "",
-  verbose: bool = False,
 ) -> FFmpeg:
   ffmpeg = FFmpeg(ffmpeg_bin=FFMPEG_BIN, yes=True, colored_echo=True)
   counter = Counters(v=0, a=0, s=0)
   
   iter_files = input_files or search_directory.iterdir()
-  files = [ file for file in iter_files if file.is_file() ]
+  files = [ file for file in iter_files if file.is_file() and is_valid_name(file) ]
   tracks = get_tracks(files)
   tags: dict[str, Optional[str]] = {}
-
-  if verbose:
-    print("input files:", files)
-    print("found tracks:", tracks)
 
   video = select_video(tracks)
   if video is not None:
@@ -210,9 +205,10 @@ def compose_files(*,
     codec_names = set(filter(lambda c: c!="", tags.get(f"{streamtype}c", "n").split("-")))
     tags[f"{streamtype}c"] = "-".join(codec_names)
 
+  prefix = search_directory.stem if search_directory else files[0].stem.split(".")[0]
   tags_str = " ".join([ f"[{key}{ "" if value is None else f"-{value}" }]" for key, value in tags.items() ])
   options = { f"c:{streamtype}": "copy" for streamtype in "vas" }
-  ffmpeg = ffmpeg.output(output_directory / f"{out_prefix} {tags_str}.mkv", options)
+  ffmpeg = ffmpeg.output(output_directory / f"{prefix} - {tags_str}.mkv", options)
   return ffmpeg
 
 
@@ -222,9 +218,7 @@ if __name__ == "__main__":
   ap_source.add_argument("-s", "--search-dir", type=Path, help="directory where to look for files to compose", required=False)
   ap_source.add_argument("-i", "--input-file", action="append", type=Path, help="one or more files to compose", required=False)
   ap.add_argument("-o", "--output-dir", type=Path, help="output directory for the composed file", required=False)
-  ap.add_argument("-p", "--out-prefix", type=str, help="prefix of output filename", required=True)
   ap.add_argument("-y", "--yes", action="store_true", help="execute ffmpeg command without asking", required=False, default=False)
-  ap.add_argument("-v", "--verbose", action="store_true", help="more info", required=False, default=False)
   args = ap.parse_args()
   
   out_dir = args.output_dir or args.search_dir
@@ -232,8 +226,6 @@ if __name__ == "__main__":
     input_files=args.input_file,
     search_directory=args.search_dir,
     output_directory=out_dir,
-    out_prefix=args.out_prefix,
-    verbose=args.verbose,
   )
   print(ffmpeg.echo(sep=lambda i,a: (" ", " \\\n")[i%2]))
   if args.yes or input("execute? [y|N] ").lower() == "y":
